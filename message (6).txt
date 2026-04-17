@@ -1,0 +1,430 @@
+local rs = game:GetService("ReplicatedStorage")
+local textChat = game:GetService("TextChatService")
+local players = game:GetService("Players")
+local uis = game:GetService("UserInputService")
+local vu = game:GetService("VirtualUser")
+local localPlayer = players.LocalPlayer
+
+local remotes = rs:WaitForChild("RemotesFolder")
+local rollRemote = remotes:WaitForChild("RollAuraEvent")
+local buyRemote = remotes:WaitForChild("BuyShopItem")
+local bulkSellRemote = remotes:WaitForChild("BulkSellAura")
+local usePotionRemote = remotes:WaitForChild("UsePotion")
+
+local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
+local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
+
+local Window = Library:CreateWindow({
+    Title = 'OMNI HUB',
+    Center = true,
+    AutoShow = true,
+    TabPadding = 8,
+    MenuFadeTime = 0.2
+})
+
+local isUnloaded = false
+local isAutoRolling = false
+local selectedBuyItem = 'Jug'
+local buyAmount = 1
+local antiAfkConnection
+
+local Tabs = {
+    Main = Window:AddTab('Main'),
+    Logs = Window:AddTab('Logs'),
+    UI = Window:AddTab('Settings')
+}
+
+local RollBox = Tabs.Main:AddLeftGroupbox('Auto Roll')
+local MiscBox = Tabs.Main:AddLeftGroupbox('Misc')
+local MarketBox = Tabs.Main:AddLeftGroupbox('Market')
+local InvBox = Tabs.Main:AddRightGroupbox('Inventory')
+local PotionsBox = Tabs.Main:AddRightGroupbox('Potions')
+
+RollBox:AddToggle('AutoRollToggle', {
+    Text = 'Enable Auto Roll',
+    Default = false,
+    Callback = function(Value)
+        isAutoRolling = Value
+    end
+})
+
+MiscBox:AddToggle('AntiAfkToggle', {
+    Text = 'Enable Anti-AFK',
+    Default = false,
+    Callback = function(Value)
+        if Value then
+            antiAfkConnection = localPlayer.Idled:Connect(function()
+                vu:CaptureController()
+                vu:ClickButton2(Vector2.new())
+            end)
+        else
+            if antiAfkConnection then
+                antiAfkConnection:Disconnect()
+                antiAfkConnection = nil
+            end
+        end
+    end
+})
+
+MarketBox:AddDropdown('BuyItemDropdown', {
+    Values = {'Jug', 'Bottle', 'Vial'},
+    Default = 1,
+    Multi = false,
+    Text = 'Item to Buy',
+    Callback = function(Value)
+        selectedBuyItem = Value
+    end
+})
+
+MarketBox:AddInput('BuyAmountInput', {
+    Default = '1',
+    Numeric = true,
+    Finished = false,
+    Text = 'Amount',
+    Placeholder = '1',
+    Callback = function(Value)
+        buyAmount = tonumber(Value) or 1
+    end
+})
+
+MarketBox:AddButton('Purchase', function()
+    task.spawn(function()
+        for i = 1, buyAmount do
+            if isUnloaded then break end
+            buyRemote:FireServer(selectedBuyItem)
+            task.wait(0.1)
+        end
+    end)
+end)
+
+local function doBulkSell()
+    local inventoryPath = localPlayer.PlayerGui:FindFirstChild("GlobalUI")
+    if inventoryPath then
+        local invFrame = inventoryPath:FindFirstChild("Inventory")
+        if not invFrame then return end
+        local invList = invFrame:FindFirstChild("InventoryFrame")
+        if not invList then return end
+        local list = invList:FindFirstChild("List")
+        if not list then return end
+
+        local aurasFolder = rs:WaitForChild("Auras")
+        local itemsToSell = {}
+        
+        for _, item in ipairs(list:GetChildren()) do
+            if aurasFolder:FindFirstChild(item.Name) then
+                local durLabel = item:FindFirstChild("DurabilityNumber")
+                local count = 1
+                if durLabel and durLabel:IsA("TextLabel") then
+                    local parsedNum = string.match(durLabel.Text, "x([%d,]+)")
+                    if parsedNum then
+                        parsedNum = string.gsub(parsedNum, ",", "")
+                        count = tonumber(parsedNum) or 1
+                    end
+                end
+                itemsToSell[item.Name] = count
+            end
+        end
+        bulkSellRemote:FireServer(itemsToSell)
+    end
+end
+
+local function useItem(itemName)
+    usePotionRemote:FireServer(itemName)
+end
+
+local activeBinds = {
+    Menu = Enum.KeyCode.RightShift,
+    Sell = nil,
+    Jug = nil,
+    Bottle = nil,
+    Vial = nil
+}
+
+InvBox:AddButton('Bulk Sell All', doBulkSell)
+InvBox:AddLabel('Bulk Sell Bind'):AddKeyPicker('KeyBulkSell', { 
+    Default = 'None', Mode = 'Trigger', Text = 'Bulk Sell All',
+    ChangedCallback = function(New) activeBinds.Sell = New end 
+})
+
+PotionsBox:AddButton('Use Jug', function() useItem('Jug') end)
+PotionsBox:AddLabel('Jug Bind'):AddKeyPicker('KeyUseJug', { 
+    Default = 'None', Mode = 'Trigger', Text = 'Use Jug',
+    ChangedCallback = function(New) activeBinds.Jug = New end 
+})
+
+PotionsBox:AddButton('Use Bottle', function() useItem('Bottle') end)
+PotionsBox:AddLabel('Bottle Bind'):AddKeyPicker('KeyUseBottle', { 
+    Default = 'None', Mode = 'Trigger', Text = 'Use Bottle',
+    ChangedCallback = function(New) activeBinds.Bottle = New end 
+})
+
+PotionsBox:AddButton('Use Vial', function() useItem('Vial') end)
+PotionsBox:AddLabel('Vial Bind'):AddKeyPicker('KeyUseVial', { 
+    Default = 'None', Mode = 'Trigger', Text = 'Use Vial',
+    ChangedCallback = function(New) activeBinds.Vial = New end 
+})
+
+local LabelJug = PotionsBox:AddLabel('Jug Count: 0')
+local LabelBottle = PotionsBox:AddLabel('Bottle Count: 0')
+local LabelVial = PotionsBox:AddLabel('Vial Count: 0')
+
+local DropsBox = Tabs.Logs:AddLeftGroupbox('Rare Drops')
+local EventsBox = Tabs.Logs:AddRightGroupbox('Events Log')
+
+local dropLabels = {}
+for i = 1, 10 do
+    dropLabels[i] = DropsBox:AddLabel(' ')
+end
+
+local eventLabels = {}
+for i = 1, 10 do
+    eventLabels[i] = EventsBox:AddLabel(' ')
+end
+
+local dropsList = {}
+local dropsCount = {}
+local eventsList = {}
+local activeEvents = {}
+
+local function updateDropsUI()
+    for i = 1, 10 do
+        dropLabels[i]:SetText(' ')
+    end
+    local startIndex = math.max(1, #dropsList - 9)
+    local labelIdx = 1
+    for i = startIndex, #dropsList do
+        local d = dropsList[i]
+        dropLabels[labelIdx]:SetText(d .. " (x" .. dropsCount[d] .. ")")
+        labelIdx = labelIdx + 1
+    end
+    if #dropsList == 0 then
+        dropLabels[1]:SetText('Empty')
+    end
+end
+
+local function addDrop(itemName)
+    if not dropsCount[itemName] then
+        dropsCount[itemName] = 1
+        table.insert(dropsList, itemName)
+    else
+        dropsCount[itemName] = dropsCount[itemName] + 1
+    end
+    
+    if #dropsList > 50 then
+        local removedItem = table.remove(dropsList, 1)
+        dropsCount[removedItem] = nil
+    end
+    
+    updateDropsUI()
+end
+
+local function updateEventsUI()
+    for i = 1, 10 do
+        eventLabels[i]:SetText(' ')
+    end
+    local startIndex = math.max(1, #eventsList - 9)
+    local labelIdx = 1
+    for i = startIndex, #eventsList do
+        eventLabels[labelIdx]:SetText(eventsList[i])
+        labelIdx = labelIdx + 1
+    end
+    if #eventsList == 0 then
+        eventLabels[1]:SetText('Empty')
+    end
+end
+
+local function addEvent(eventName, isEnd)
+    local currentTime = os.date("%H:%M:%S")
+    local tickNow = tick()
+    
+    if not isEnd then
+        local entryStr = "[A] " .. eventName .. " (" .. currentTime .. ")"
+        table.insert(eventsList, entryStr)
+        activeEvents[eventName] = { tick = tickNow, index = #eventsList }
+    else
+        if activeEvents[eventName] then
+            local data = activeEvents[eventName]
+            local duration = math.floor(tickNow - data.tick)
+            local mins = math.floor(duration / 60)
+            local secs = duration % 60
+            eventsList[data.index] = "[D] " .. eventName .. " (" .. mins .. "m " .. secs .. "s)"
+            activeEvents[eventName] = nil
+        end
+    end
+    
+    if #eventsList > 30 then
+        table.remove(eventsList, 1)
+        for _, v in pairs(activeEvents) do
+            v.index = v.index - 1
+        end
+    end
+    
+    updateEventsUI()
+end
+
+local function parseChatMessage(msg)
+    if type(msg) ~= "string" then return end
+    local pureMsg = msg:gsub("<[^>]+>", "")
+    
+    if string.find(pureMsg, "father_doors") or string.find(pureMsg, "SKUFF") then
+        local item = string.match(pureMsg, "just got (.-), Chance")
+        if item then
+            addDrop(item)
+            return
+        end
+    end
+    
+    if string.find(pureMsg, "EVENT") or string.find(pureMsg, "begun!") then
+        if not string.find(pureMsg, "just got") then
+            local eventName = string.match(pureMsg, "(.-) has begun!") or pureMsg
+            addEvent(eventName, false)
+        end
+    elseif string.find(pureMsg:lower(), "ended") or string.find(pureMsg:lower(), "over") then
+        if not string.find(pureMsg, "just got") then
+            for activeName, _ in pairs(activeEvents) do
+                if string.find(pureMsg, activeName) or string.find(activeName, pureMsg) then
+                    addEvent(activeName, true)
+                    break
+                end
+            end
+        end
+    end
+end
+
+local function updatePotionCounts()
+    local countJug, countBottle, countVial = 0, 0, 0
+    local ui = localPlayer.PlayerGui:FindFirstChild("GlobalUI")
+    if ui then
+        local invFrame = ui:FindFirstChild("Inventory")
+        local invList = invFrame and invFrame:FindFirstChild("InventoryFrame")
+        local list = invList and invList:FindFirstChild("List")
+        
+        if list then
+            local function parseCount(item)
+                local durLabel = item:FindFirstChild("DurabilityNumber")
+                if durLabel and durLabel:IsA("TextLabel") then
+                    local parsedNum = string.match(durLabel.Text, "x([%d,]+)")
+                    if parsedNum then
+                        return tonumber((string.gsub(parsedNum, ",", ""))) or 1
+                    end
+                end
+                return 1
+            end
+            
+            local jugItem = list:FindFirstChild("Jug")
+            if jugItem then countJug = parseCount(jugItem) end
+            
+            local bottleItem = list:FindFirstChild("Bottle")
+            if bottleItem then countBottle = parseCount(bottleItem) end
+            
+            local vialItem = list:FindFirstChild("Vial")
+            if vialItem then countVial = parseCount(vialItem) end
+        end
+    end
+    
+    LabelJug:SetText('Jug Count: ' .. countJug)
+    LabelBottle:SetText('Bottle Count: ' .. countBottle)
+    LabelVial:SetText('Vial Count: ' .. countVial)
+end
+
+task.spawn(function()
+    while not isUnloaded do
+        if isAutoRolling then
+            rollRemote:FireServer(10)
+            task.wait(math.random(340, 380) / 1000)
+        else
+            task.wait(0.1)
+        end
+    end
+end)
+
+task.spawn(function()
+    while not isUnloaded do
+        updatePotionCounts()
+        task.wait(1)
+    end
+end)
+
+local chatConnection
+task.spawn(function()
+    local channels = textChat:WaitForChild("TextChannels", 5)
+    if channels then
+        local serverChannel = channels:WaitForChild("Server Message", 5)
+        if serverChannel then
+            chatConnection = serverChannel.MessageReceived:Connect(function(msgObj)
+                parseChatMessage(msgObj.Text)
+            end)
+        end
+    end
+end)
+
+local MenuGroup = Tabs.UI:AddLeftGroupbox('Menu')
+MenuGroup:AddButton('Unload', function() Library:Unload() end)
+
+MenuGroup:AddLabel('Menu bind'):AddKeyPicker('MenuKeybind', { 
+    Default = 'RightShift', NoUI = true, Text = 'Menu keybind',
+    ChangedCallback = function(New) activeBinds.Menu = New end 
+})
+
+local bindConnection
+bindConnection = uis.InputBegan:Connect(function(input, gp)
+    if gp or isUnloaded then return end
+    
+    if input.KeyCode == activeBinds.Menu then
+        Library:Toggle()
+    end
+    
+    if input.KeyCode == activeBinds.Sell and activeBinds.Sell ~= Enum.KeyCode.Unknown then doBulkSell() end
+    if input.KeyCode == activeBinds.Jug and activeBinds.Jug ~= Enum.KeyCode.Unknown then useItem('Jug') end
+    if input.KeyCode == activeBinds.Bottle and activeBinds.Bottle ~= Enum.KeyCode.Unknown then useItem('Bottle') end
+    if input.KeyCode == activeBinds.Vial and activeBinds.Vial ~= Enum.KeyCode.Unknown then useItem('Vial') end
+end)
+
+Library:OnUnload(function()
+    isUnloaded = true
+    Library.Unloaded = true
+    if chatConnection then chatConnection:Disconnect() end
+    if bindConnection then bindConnection:Disconnect() end
+    if antiAfkConnection then antiAfkConnection:Disconnect() end
+end)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
